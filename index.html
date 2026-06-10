@@ -101,7 +101,9 @@
   .mpbtn{margin:0;font-size:14px;padding:9px 16px;border-radius:8px}
   .mpor{font:12px Verdana;color:#6b7263}
   #joinCode{width:88px;font:bold 18px Georgia;letter-spacing:.25em;text-align:center;text-transform:uppercase;
-            padding:8px;border:2px solid #21331f;border-radius:8px;background:#fdfcf7;color:#21331f}
+            padding:8px;border:2px solid #21331f;border-radius:8px;background:#fdfcf7;color:#21331f;
+            -webkit-user-select:text;user-select:text;touch-action:auto}
+  .overlay, .overlay *{touch-action:auto}
   #mpStatus{margin-top:10px;font:12px/1.5 Verdana;color:#3c4a38;min-height:18px}
   #mpStatus b{font-size:17px;letter-spacing:.3em;color:#9a4a1f}
   #mpChip{position:fixed;left:50%;transform:translateX(-50%);bottom:16px;z-index:6;display:none;
@@ -367,13 +369,23 @@ function init(){
     }
     touchSteer = (touchL && !touchR) ? -1 : (touchR && !touchL) ? 1 : 0;
   };
+  const uiTouch = e => {
+    const t = e.target;
+    return mode === 'select' || mode === 'over'
+        || t.tagName === 'BUTTON' || t.tagName === 'INPUT'
+        || (t.closest && t.closest('.overlay'));
+  };
   addEventListener('touchstart', e=>{
-    if(e.target.tagName === 'BUTTON') return;
+    if(uiTouch(e)) return;                 // let inputs focus and menus open
     e.preventDefault();
     if(mode === 'intro'){ skipIntro(); return; }
     updateTouchSteer(e);
   }, {passive:false});
-  addEventListener('touchmove', e=>{ e.preventDefault(); updateTouchSteer(e); }, {passive:false});
+  addEventListener('touchmove', e=>{
+    if(uiTouch(e)) return;
+    e.preventDefault();
+    updateTouchSteer(e);
+  }, {passive:false});
   addEventListener('touchend', e=>{ updateTouchSteer(e); });
   addEventListener('mousedown', ()=>{ if(mode === 'intro') skipIntro(); });
 
