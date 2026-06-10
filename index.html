@@ -101,7 +101,9 @@
   .mpbtn{margin:0;font-size:14px;padding:9px 16px;border-radius:8px}
   .mpor{font:12px Verdana;color:#6b7263}
   #joinCode{width:88px;font:bold 18px Georgia;letter-spacing:.25em;text-align:center;text-transform:uppercase;
-            padding:8px;border:2px solid #21331f;border-radius:8px;background:#fdfcf7;color:#21331f}
+            padding:8px;border:2px solid #21331f;border-radius:8px;background:#fdfcf7;color:#21331f;
+            -webkit-user-select:text;user-select:text;touch-action:auto}
+  .overlay, .overlay *{touch-action:auto}
   #mpStatus{margin-top:10px;font:12px/1.5 Verdana;color:#3c4a38;min-height:18px}
   #mpStatus b{font-size:17px;letter-spacing:.3em;color:#9a4a1f}
   #mpChip{position:fixed;left:50%;transform:translateX(-50%);bottom:16px;z-index:6;display:none;
@@ -367,13 +369,23 @@ function init(){
     }
     touchSteer = (touchL && !touchR) ? -1 : (touchR && !touchL) ? 1 : 0;
   };
+  const uiTouch = e => {
+    const t = e.target;
+    return mode === 'select' || mode === 'over'
+        || t.tagName === 'BUTTON' || t.tagName === 'INPUT'
+        || (t.closest && t.closest('.overlay'));
+  };
   addEventListener('touchstart', e=>{
-    if(e.target.tagName === 'BUTTON') return;
+    if(uiTouch(e)) return;                 // let inputs focus and menus open
     e.preventDefault();
     if(mode === 'intro'){ skipIntro(); return; }
     updateTouchSteer(e);
   }, {passive:false});
-  addEventListener('touchmove', e=>{ e.preventDefault(); updateTouchSteer(e); }, {passive:false});
+  addEventListener('touchmove', e=>{
+    if(uiTouch(e)) return;
+    e.preventDefault();
+    updateTouchSteer(e);
+  }, {passive:false});
   addEventListener('touchend', e=>{ updateTouchSteer(e); });
   addEventListener('mousedown', ()=>{ if(mode === 'intro') skipIntro(); });
 
@@ -1138,6 +1150,14 @@ const NET = {
 };
 const ghosts = new Map();   // id -> {group, wheels, nameTag, cur:{x,z,h}, tgt:{x,z,h}, v}
 const CODE_ABC = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+// STUN finds a direct path; TURN relays when mobile-carrier NAT blocks direct P2P
+const ICE = {iceServers:[
+  {urls:'stun:stun.l.google.com:19302'},
+  {urls:'stun:stun1.l.google.com:19302'},
+  {urls:'turn:openrelay.metered.ca:80',  username:'openrelayproject', credential:'openrelayproject'},
+  {urls:'turn:openrelay.metered.ca:443', username:'openrelayproject', credential:'openrelayproject'},
+  {urls:'turn:openrelay.metered.ca:443?transport=tcp', username:'openrelayproject', credential:'openrelayproject'}
+]};
 function makeCode(){ let s=''; for(let i=0;i<4;i++) s += CODE_ABC[Math.floor(Math.random()*CODE_ABC.length)]; return s; }
 const mpStatus = ()=>document.getElementById('mpStatus');
 const mpChip = ()=>document.getElementById('mpChip');
@@ -1156,9 +1176,10 @@ function hostRoom(){
   if(typeof Peer === 'undefined'){ mpStatus().textContent = 'Online module failed to load — check your connection.'; return; }
   NET.code = makeCode();
   NET.isHost = true;
-  mpStatus().textContent = 'Creating room\u2026';
-  NET.peer = new Peer('timber-trail-'+NET.code, {debug:0});
+  mpStatus().textContent = 'Contacting server\u2026';
+  NET.peer = new Peer('timber-trail-'+NET.code, {debug:0, config:ICE});
   NET.peer.on('open', id=>{ NET.myId = id; updateMpUi(); });
+  NET.peer.on('disconnected', ()=>{ try{ NET.peer.reconnect(); }catch(e){} });
   NET.peer.on('connection', c=>{
     if(NET.conns.length >= 9){ c.close(); return; }      // host + 9 = 10
     c.on('open', ()=>{ NET.conns.push(c); updateMpUi(); msg('A rider joined the room!'); });
@@ -1172,7 +1193,12 @@ function hostRoom(){
     c.on('close', drop); c.on('error', drop);
   });
   NET.peer.on('error', e=>{
-    mpStatus().textContent = 'Room error: '+(e.type||e)+'. Try again.';
+    if(e.type === 'unavailable-id'){          // code collision — roll a new one
+      teardownNet();
+      hostRoom();
+      return;
+    }
+    mpStatus().textContent = 'Room error ('+(e.type||e)+'). Tap Create room again.';
     teardownNet();
   });
 }
@@ -1182,13 +1208,23 @@ function joinRoom(codeRaw){
   if(typeof Peer === 'undefined'){ mpStatus().textContent = 'Online module failed to load — check your connection.'; return; }
   const code = (codeRaw||'').toUpperCase().trim();
   if(code.length !== 4){ mpStatus().textContent = 'Enter the 4-letter room code.'; return; }
-  mpStatus().textContent = 'Joining '+code+'\u2026';
-  NET.peer = new Peer({debug:0});
+  mpStatus().textContent = 'Contacting server\u2026';
+  NET.peer = new Peer({debug:0, config:ICE});
+  NET.peer.on('disconnected', ()=>{ try{ NET.peer.reconnect(); }catch(e){} });
   NET.peer.on('open', id=>{
     NET.myId = id;
-    const c = NET.peer.connect('timber-trail-'+code, {reliable:false});
+    mpStatus().textContent = 'Found server — connecting to room '+code+'\u2026';
+    const c = NET.peer.connect('timber-trail-'+code, {reliable:true, serialization:'json'});
     NET.hostConn = c;
-    c.on('open', ()=>{ NET.code = code; updateMpUi(); msg('Connected — room '+code); });
+    // if the P2P handshake can't punch through in 15s, say so usefully
+    const watchdog = setTimeout(()=>{
+      if(!c.open){
+        mpStatus().innerHTML = 'Found the room but the P2P link couldn\u2019t open.<br>'
+          + 'Usually a strict network: both try mobile data (or a different Wi-Fi) and join again.';
+        teardownNet();
+      }
+    }, 15000);
+    c.on('open', ()=>{ clearTimeout(watchdog); NET.code = code; updateMpUi(); msg('Connected — room '+code); });
     c.on('data', d=>{
       if(d && d.t === 'states'){
         const now = performance.now();
@@ -1206,7 +1242,12 @@ function joinRoom(codeRaw){
     c.on('close', drop); c.on('error', drop);
   });
   NET.peer.on('error', e=>{
-    mpStatus().textContent = (e.type === 'peer-unavailable') ? 'Room '+code+' not found.' : 'Connection error: '+(e.type||e);
+    const t = e.type || String(e);
+    mpStatus().textContent =
+      t === 'peer-unavailable' ? 'Room '+code+' not found — check the code; the host must keep the game open.'
+    : t === 'network' || t === 'socket-error' || t === 'server-error'
+        ? 'Could not reach the matchmaking server — check internet and try again.'
+    : 'Connection error ('+t+') — try again.';
     teardownNet();
   });
 }
@@ -1237,6 +1278,8 @@ function netTick(dt){
     for(const [id, s] of NET.states) if(id !== (NET.myId||'host')) list.push(s);
     const packet = {t:'states', list};
     for(const c of NET.conns){ try{ if(c.open) c.send(packet); }catch(e){} }
+    // prune connections that silently died
+    NET.conns = NET.conns.filter(c=>c.open !== false || c.peerConnection);
   } else if(mine && NET.hostConn && NET.hostConn.open){
     try{ NET.hostConn.send(mine); }catch(e){}
   }
